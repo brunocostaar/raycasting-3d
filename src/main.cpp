@@ -3,6 +3,7 @@
  *
  * Etapa 1: janela + buffer de pixels.
  * Etapa 2: câmera e um raio por pixel.
+ * Etapa 3: interseção com a sala, a mesa e a esfera (menor t vence).
  *
  * Ideia geral: quem calcula a cor de cada pixel é o NOSSO código (na CPU),
  * não o OpenGL. Guardamos as cores num buffer na memória, enviamos esse
@@ -16,6 +17,8 @@
 #include <vector>
 
 #include "vec3.h"
+#include "intersecao.h"
+#include "cena.h"
 
 // ---------------------------------------------------------------------------
 // Configuração
@@ -113,14 +116,21 @@ void setPixel(int x, int y, float r, float g, float b)
     buffer[i + 2] = (unsigned char)(b * 255.0f);
 }
 
-// Decide a cor de um pixel. É aqui que o ray-casting acontece.
-// Etapa 2: ainda não há objetos, então pintamos o pixel com a própria
-// direção do raio, convertendo cada componente de [-1, 1] para [0, 1].
-// Assim dá para VER os raios: x -> vermelho, y -> verde, z -> azul.
+// Decide a cor de um pixel. É aqui que o ray-casting acontece:
+// 1. monta o raio que sai da câmera e passa pelo pixel;
+// 2. testa contra todos os objetos e fica com o mais próximo;
+// 3. o pixel recebe a cor desse objeto (preto se não acertou nada).
 Vec3 calcularCor(int x, int y)
 {
-    Vec3 dir = direcaoDoRaio(x, y);
-    return dir * 0.5f + Vec3(0.5f, 0.5f, 0.5f);
+    Raio raio;
+    raio.origem  = camera.posicao;
+    raio.direcao = direcaoDoRaio(x, y);
+
+    Acerto acerto;
+    if (!intersectarCena(raio, acerto))
+        return Vec3(0.0f, 0.0f, 0.0f);
+
+    return acerto.cor;
 }
 
 // Preenche o buffer inteiro: um raio por pixel.
@@ -236,6 +246,12 @@ int main(int argc, char** argv)
     glutCreateWindow("Ray-casting 3D");
 
     init();
+
+    // Posição inicial: na altura dos olhos, de frente para a mesa e para
+    // a parede do recorte de cima, olhando um pouco para baixo.
+    camera.posicao = Vec3(MESA_X, 1.6f, 5.0f);
+    camera.yaw     = 0.0f;
+    camera.pitch   = -15.0f * PI / 180.0f;
     atualizarCamera();  // monta a base inicial da câmera
 
     glutDisplayFunc(display);
