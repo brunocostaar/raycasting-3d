@@ -2,6 +2,7 @@
  * Projeto final de Computação Gráfica - Ray-casting 3D
  *
  * Etapa 1: janela + buffer de pixels.
+ * Etapa 2: câmera e um raio por pixel.
  *
  * Ideia geral: quem calcula a cor de cada pixel é o NOSSO código (na CPU),
  * não o OpenGL. Guardamos as cores num buffer na memória, enviamos esse
@@ -11,7 +12,10 @@
  */
 
 #include <GL/glut.h>
+#include <cmath>
 #include <vector>
+
+#include "vec3.h"
 
 // ---------------------------------------------------------------------------
 // Configuração
@@ -38,6 +42,64 @@ std::vector<unsigned char> buffer(LARGURA_BUFFER * ALTURA_BUFFER * 3);
 GLuint textura = 0;
 
 // ---------------------------------------------------------------------------
+// Câmera
+// ---------------------------------------------------------------------------
+//
+// A câmera é um "olho" (posicao) com uma janela retangular à sua frente.
+// Cada pixel do buffer é um ponto dessa janela; o raio sai do olho e passa
+// por ele. A orientação é dada por dois ângulos:
+//   yaw   -> girar para os lados (em torno do eixo y)
+//   pitch -> olhar para cima/baixo
+// Com yaw = 0 e pitch = 0 a câmera olha para -z (convenção do OpenGL).
+
+const float PI = 3.14159265f;
+const float FOV_VERTICAL = 60.0f * PI / 180.0f;  // campo de visão (radianos)
+const Vec3  CIMA_DO_MUNDO(0.0f, 1.0f, 0.0f);
+
+struct Camera {
+    Vec3  posicao;
+    float yaw   = 0.0f;  // radianos
+    float pitch = 0.0f;  // radianos
+
+    // Base da câmera: três vetores unitários e perpendiculares entre si.
+    Vec3 frente, direita, cima;
+};
+
+Camera camera;
+
+// Recalcula a base da câmera a partir de yaw e pitch.
+// Deve ser chamada sempre que os ângulos mudarem.
+void atualizarCamera()
+{
+    // Coordenadas esféricas: converte os dois ângulos numa direção 3D.
+    camera.frente = Vec3( std::sin(camera.yaw) * std::cos(camera.pitch),
+                          std::sin(camera.pitch),
+                         -std::cos(camera.yaw) * std::cos(camera.pitch));
+
+    // "direita" é perpendicular à frente e ao "cima" do mundo.
+    camera.direita = normalize(cross(camera.frente, CIMA_DO_MUNDO));
+
+    // "cima" da câmera é perpendicular à frente e à direita
+    // (inclina junto quando a câmera olha para cima ou para baixo).
+    camera.cima = cross(camera.direita, camera.frente);
+}
+
+// Calcula a direção do raio que sai da câmera e passa pelo pixel (x, y).
+Vec3 direcaoDoRaio(int x, int y)
+{
+    // Tamanho da metade da janela da câmera (a uma distância 1 do olho).
+    float meiaAltura  = std::tan(FOV_VERTICAL / 2.0f);
+    float meiaLargura = meiaAltura * (float)LARGURA_BUFFER / ALTURA_BUFFER;
+
+    // Converte o pixel para [-1, 1] mirando no CENTRO do pixel (+0.5).
+    float u = (2.0f * (x + 0.5f) / LARGURA_BUFFER - 1.0f) * meiaLargura;
+    float v = (2.0f * (y + 0.5f) / ALTURA_BUFFER  - 1.0f) * meiaAltura;
+
+    // Anda 1 para a frente, u para a direita e v para cima.
+    return normalize(camera.frente + camera.direita * u + camera.cima * v);
+}
+
+// ---------------------------------------------------------------------------
 // Geração da imagem
 // ---------------------------------------------------------------------------
 
@@ -51,16 +113,23 @@ void setPixel(int x, int y, float r, float g, float b)
     buffer[i + 2] = (unsigned char)(b * 255.0f);
 }
 
-// Preenche o buffer inteiro. Por enquanto é só um degradê de teste:
-// o vermelho cresce da esquerda para a direita e o verde de baixo para cima.
-// Na etapa 2 este laço vai lançar um raio por pixel.
+// Decide a cor de um pixel. É aqui que o ray-casting acontece.
+// Etapa 2: ainda não há objetos, então pintamos o pixel com a própria
+// direção do raio, convertendo cada componente de [-1, 1] para [0, 1].
+// Assim dá para VER os raios: x -> vermelho, y -> verde, z -> azul.
+Vec3 calcularCor(int x, int y)
+{
+    Vec3 dir = direcaoDoRaio(x, y);
+    return dir * 0.5f + Vec3(0.5f, 0.5f, 0.5f);
+}
+
+// Preenche o buffer inteiro: um raio por pixel.
 void renderizarCena()
 {
     for (int y = 0; y < ALTURA_BUFFER; y++) {
         for (int x = 0; x < LARGURA_BUFFER; x++) {
-            float r = (float)x / (LARGURA_BUFFER - 1);
-            float g = (float)y / (ALTURA_BUFFER - 1);
-            setPixel(x, y, r, g, 0.2f);
+            Vec3 cor = calcularCor(x, y);
+            setPixel(x, y, cor.x, cor.y, cor.z);
         }
     }
 }
@@ -132,6 +201,27 @@ void keyboard(unsigned char key, int, int)
     if (key == 27) exit(0);
 }
 
+// Setas: giram a câmera (teste da etapa 2; o WASD vem na etapa 4).
+void teclasEspeciais(int key, int, int)
+{
+    const float passo = 3.0f * PI / 180.0f;  // 3 graus por toque
+    const float limitePitch = 89.0f * PI / 180.0f;
+
+    switch (key) {
+        case GLUT_KEY_LEFT:  camera.yaw   -= passo; break;
+        case GLUT_KEY_RIGHT: camera.yaw   += passo; break;
+        case GLUT_KEY_UP:    camera.pitch += passo; break;
+        case GLUT_KEY_DOWN:  camera.pitch -= passo; break;
+    }
+
+    // Limita o pitch para não "dar cambalhota": em 90° a frente ficaria
+    // paralela ao cima do mundo e o produto vetorial daria zero.
+    if (camera.pitch >  limitePitch) camera.pitch =  limitePitch;
+    if (camera.pitch < -limitePitch) camera.pitch = -limitePitch;
+
+    atualizarCamera();
+}
+
 // Pede um novo quadro continuamente (necessário quando a câmera se mover).
 void idle()
 {
@@ -146,10 +236,12 @@ int main(int argc, char** argv)
     glutCreateWindow("Ray-casting 3D");
 
     init();
+    atualizarCamera();  // monta a base inicial da câmera
 
     glutDisplayFunc(display);
     glutReshapeFunc(reshape);
     glutKeyboardFunc(keyboard);
+    glutSpecialFunc(teclasEspeciais);
     glutIdleFunc(idle);
 
     glutMainLoop();
