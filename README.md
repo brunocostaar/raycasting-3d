@@ -206,5 +206,5 @@ A planta da sala é só uma lista de vértices `(x, z)` em `cena.h` — as pared
 
 | Integrante | Contribuições |
 |---|---|
-| _Nome 1_ | _a preencher_ |
-| _Nome 2_ | _a preencher_ |
+| Bruno Costa Lucena de Araújo | _a preencher_ |
+| Jorge Alberto Valle Evangelista Filho | _a preencher_ |
