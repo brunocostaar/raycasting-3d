@@ -4,6 +4,7 @@
  * Etapa 1: janela + buffer de pixels.
  * Etapa 2: câmera e um raio por pixel.
  * Etapa 3: interseção com a sala, a mesa e a esfera (menor t vence).
+ * Etapa 4: andar com WASD + mouse, com colisão feita por raios.
  *
  * Ideia geral: quem calcula a cor de cada pixel é o NOSSO código (na CPU),
  * não o OpenGL. Guardamos as cores num buffer na memória, enviamos esse
@@ -13,6 +14,7 @@
  */
 
 #include <GL/glut.h>
+#include <cctype>
 #include <cmath>
 #include <vector>
 
@@ -205,36 +207,178 @@ void reshape(int w, int h)
     glViewport(0, 0, w, h);
 }
 
-// Teclado: ESC fecha o programa.
+// ---------------------------------------------------------------------------
+// Movimento: teclado, mouse e colisão
+// ---------------------------------------------------------------------------
+//
+// Em vez de reagir a cada EVENTO de tecla (que depende da repetição
+// automática do sistema e dá "trancos"), guardamos o ESTADO de cada tecla:
+// pressionada ou solta. A cada quadro, a câmera anda velocidade * tempo
+// na direção das teclas pressionadas, então a velocidade é a mesma em
+// qualquer computador, independentemente do FPS.
+
+const float VELOCIDADE_ANDAR = 2.0f;                // metros por segundo
+const float VELOCIDADE_GIRO  = 90.0f * PI / 180.0f; // setas: radianos por segundo
+const float SENSIBILIDADE_MOUSE = 0.0025f;          // radianos por pixel
+const float RAIO_CORPO = 0.3f;   // distância mínima entre a câmera e um obstáculo
+
+// Raios de colisão: uma "cortina" de raios do chão até os olhos, a cada
+// 4 cm. O espaçamento precisa ser menor que o objeto mais fino da cena
+// (o tampo da mesa, 5 cm), senão a câmera passaria entre dois raios.
+// São ~40 raios por eixo por quadro: nada perto dos 76.800 da imagem.
+const float COLISAO_ALTURA_MIN = 0.05f;
+const float COLISAO_ALTURA_MAX = 1.60f;   // altura dos olhos
+const float COLISAO_ESPACAMENTO = 0.04f;
+
+bool teclaPressionada[256] = {false};   // W, A, S, D...
+bool setaPressionada[4]    = {false};   // esquerda, direita, cima, baixo
+bool mouseCapturado = true;             // cursor preso na janela?
+int  tempoAnterior  = 0;                // em milissegundos
+
+// Mantém o pitch entre -89° e 89°: em 90° a frente ficaria paralela ao
+// cima do mundo e o produto vetorial da base da câmera daria zero.
+void limitarPitch()
+{
+    const float limite = 89.0f * PI / 180.0f;
+    if (camera.pitch >  limite) camera.pitch =  limite;
+    if (camera.pitch < -limite) camera.pitch = -limite;
+}
+
+// COLISÃO USANDO O PRÓPRIO RAY-CASTING:
+// lança uma cortina de raios a partir da câmera, na direção do movimento. Se algum
+// bater em algo antes de "deslocamento + RAIO_CORPO", o caminho está
+// bloqueado.
+bool caminhoLivre(Vec3 deslocamento)
+{
+    float distancia = length(deslocamento);
+    if (distancia < 1e-6f) return true;
+
+    for (float altura = COLISAO_ALTURA_MIN; altura <= COLISAO_ALTURA_MAX;
+         altura += COLISAO_ESPACAMENTO) {
+        Raio raio;
+        raio.origem  = Vec3(camera.posicao.x, altura, camera.posicao.z);
+        raio.direcao = normalize(deslocamento);
+
+        Acerto acerto;
+        if (intersectarCena(raio, acerto) && acerto.t < distancia + RAIO_CORPO)
+            return false;
+    }
+    return true;
+}
+
+// Atualiza posição e orientação da câmera; dt = segundos desde o último quadro.
+void atualizarMovimento(float dt)
+{
+    // Setas: giram a câmera.
+    if (setaPressionada[0]) camera.yaw   -= VELOCIDADE_GIRO * dt;
+    if (setaPressionada[1]) camera.yaw   += VELOCIDADE_GIRO * dt;
+    if (setaPressionada[2]) camera.pitch += VELOCIDADE_GIRO * dt;
+    if (setaPressionada[3]) camera.pitch -= VELOCIDADE_GIRO * dt;
+    limitarPitch();
+    atualizarCamera();
+
+    // Direções de caminhada no plano do chão (ignoram o pitch: olhar para
+    // cima e apertar W não faz a câmera voar).
+    Vec3 frenteChao(std::sin(camera.yaw), 0.0f, -std::cos(camera.yaw));
+    Vec3 direitaChao(std::cos(camera.yaw), 0.0f, std::sin(camera.yaw));
+
+    Vec3 direcao;
+    if (teclaPressionada['w']) direcao += frenteChao;
+    if (teclaPressionada['s']) direcao += frenteChao * -1.0f;
+    if (teclaPressionada['d']) direcao += direitaChao;
+    if (teclaPressionada['a']) direcao += direitaChao * -1.0f;
+    if (length(direcao) < 1e-6f) return;
+
+    // Normaliza para andar na diagonal não ser mais rápido.
+    Vec3 deslocamento = normalize(direcao) * (VELOCIDADE_ANDAR * dt);
+
+    // x e z são testados SEPARADAMENTE: andando na diagonal contra uma
+    // parede, um dos dois continua livre e a câmera desliza ao longo dela.
+    Vec3 dx(deslocamento.x, 0.0f, 0.0f);
+    Vec3 dz(0.0f, 0.0f, deslocamento.z);
+    if (caminhoLivre(dx)) camera.posicao += dx;
+    if (caminhoLivre(dz)) camera.posicao += dz;
+}
+
+// Prende ou solta o cursor do mouse.
+void definirCapturaMouse(bool capturar)
+{
+    mouseCapturado = capturar;
+    glutSetCursor(capturar ? GLUT_CURSOR_NONE : GLUT_CURSOR_LEFT_ARROW);
+    if (capturar)
+        glutWarpPointer(glutGet(GLUT_WINDOW_WIDTH) / 2,
+                        glutGet(GLUT_WINDOW_HEIGHT) / 2);
+}
+
+// Teclado (tecla apertada): ESC sai, TAB prende/solta o mouse, o resto
+// marca a tecla como pressionada.
 void keyboard(unsigned char key, int, int)
 {
     if (key == 27) exit(0);
+    if (key == '\t') { definirCapturaMouse(!mouseCapturado); return; }
+    teclaPressionada[std::tolower(key)] = true;
 }
 
-// Setas: giram a câmera (teste da etapa 2; o WASD vem na etapa 4).
+// Teclado (tecla solta).
+void keyboardUp(unsigned char key, int, int)
+{
+    teclaPressionada[std::tolower(key)] = false;
+}
+
+// Converte o código de seta do GLUT para o índice em setaPressionada.
+int indiceSeta(int key)
+{
+    switch (key) {
+        case GLUT_KEY_LEFT:  return 0;
+        case GLUT_KEY_RIGHT: return 1;
+        case GLUT_KEY_UP:    return 2;
+        case GLUT_KEY_DOWN:  return 3;
+    }
+    return -1;
+}
+
 void teclasEspeciais(int key, int, int)
 {
-    const float passo = 3.0f * PI / 180.0f;  // 3 graus por toque
-    const float limitePitch = 89.0f * PI / 180.0f;
-
-    switch (key) {
-        case GLUT_KEY_LEFT:  camera.yaw   -= passo; break;
-        case GLUT_KEY_RIGHT: camera.yaw   += passo; break;
-        case GLUT_KEY_UP:    camera.pitch += passo; break;
-        case GLUT_KEY_DOWN:  camera.pitch -= passo; break;
-    }
-
-    // Limita o pitch para não "dar cambalhota": em 90° a frente ficaria
-    // paralela ao cima do mundo e o produto vetorial daria zero.
-    if (camera.pitch >  limitePitch) camera.pitch =  limitePitch;
-    if (camera.pitch < -limitePitch) camera.pitch = -limitePitch;
-
-    atualizarCamera();
+    int i = indiceSeta(key);
+    if (i >= 0) setaPressionada[i] = true;
 }
 
-// Pede um novo quadro continuamente (necessário quando a câmera se mover).
+void teclasEspeciaisUp(int key, int, int)
+{
+    int i = indiceSeta(key);
+    if (i >= 0) setaPressionada[i] = false;
+}
+
+// Mouse: o quanto ele se afastou do centro da janela vira giro da câmera.
+// Depois o cursor é devolvido ao centro, para nunca bater na borda da tela.
+void movimentoMouse(int x, int y)
+{
+    if (!mouseCapturado) return;
+
+    int cx = glutGet(GLUT_WINDOW_WIDTH) / 2;
+    int cy = glutGet(GLUT_WINDOW_HEIGHT) / 2;
+    int dx = x - cx;
+    int dy = y - cy;
+    if (dx == 0 && dy == 0) return;  // evento gerado pelo próprio warp
+
+    camera.yaw   += dx * SENSIBILIDADE_MOUSE;
+    camera.pitch -= dy * SENSIBILIDADE_MOUSE;  // y da tela cresce para baixo
+    limitarPitch();
+    atualizarCamera();
+
+    glutWarpPointer(cx, cy);
+}
+
+// Chamado sempre que o programa está ocioso: mede o tempo desde o último
+// quadro, move a câmera e pede um novo quadro.
 void idle()
 {
+    int agora = glutGet(GLUT_ELAPSED_TIME);
+    float dt = (agora - tempoAnterior) / 1000.0f;
+    tempoAnterior = agora;
+    if (dt > 0.1f) dt = 0.1f;  // evita "teleporte" depois de uma pausa longa
+
+    atualizarMovimento(dt);
     glutPostRedisplay();
 }
 
@@ -249,7 +393,8 @@ int main(int argc, char** argv)
 
     // Posição inicial: na altura dos olhos, de frente para a mesa e para
     // a parede do recorte de cima, olhando um pouco para baixo.
-    camera.posicao = Vec3(MESA_X, 1.6f, 5.0f);
+    // (a 0,3 m da parede de trás, respeitando o RAIO_CORPO da colisão)
+    camera.posicao = Vec3(MESA_X, 1.6f, 4.9f);
     camera.yaw     = 0.0f;
     camera.pitch   = -15.0f * PI / 180.0f;
     atualizarCamera();  // monta a base inicial da câmera
@@ -257,8 +402,16 @@ int main(int argc, char** argv)
     glutDisplayFunc(display);
     glutReshapeFunc(reshape);
     glutKeyboardFunc(keyboard);
+    glutKeyboardUpFunc(keyboardUp);
     glutSpecialFunc(teclasEspeciais);
+    glutSpecialUpFunc(teclasEspeciaisUp);
+    glutPassiveMotionFunc(movimentoMouse);  // mouse se movendo sem clique
+    glutMotionFunc(movimentoMouse);         // ... e com botão pressionado
     glutIdleFunc(idle);
+
+    glutIgnoreKeyRepeat(1);  // só queremos "apertou" e "soltou", sem repetição
+    definirCapturaMouse(true);
+    tempoAnterior = glutGet(GLUT_ELAPSED_TIME);
 
     glutMainLoop();
     return 0;

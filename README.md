@@ -50,8 +50,10 @@ make clean  # apaga o executável
 
 | Tecla | Ação |
 |---|---|
-| `←` `→` | Girar a câmera para os lados (yaw) |
-| `↑` `↓` | Olhar para cima / para baixo (pitch, limitado a ±89°) |
+| `W` `A` `S` `D` | Andar (sempre no plano do chão) |
+| Mouse | Olhar ao redor (cursor preso na janela) |
+| `←` `→` `↑` `↓` | Girar a câmera sem o mouse |
+| `Tab` | Prender / soltar o cursor do mouse |
 | `Esc` | Sair |
 
 ---
@@ -105,7 +107,11 @@ Todo raio é a reta **`P(t) = origem + t · direção`**, onde `t` é a distânc
 
 O raio é testado contra **todos** os objetos, e cada teste só substitui o resultado guardado se achar um `t` **menor**. No fim, sobra o objeto mais próximo da câmera — o único que ela realmente enxerga. É o mesmo problema que o z-buffer resolve no OpenGL, resolvido aqui raio a raio.
 
-### 4. Da CPU para a tela
+### 4. Colisão: o ray-casting também é a física
+
+Antes de mover a câmera, o programa lança uma **cortina de raios** na direção do movimento, do chão até a altura dos olhos, a cada 4 cm. Se algum raio bate em algo mais perto que o passo + 0,3 m (o "corpo"), o movimento é bloqueado. O espaçamento de 4 cm não é arbitrário: precisa ser menor que o objeto mais fino da cena (o tampo da mesa, com 5 cm), senão a câmera passaria entre dois raios. Os eixos x e z são testados separadamente, para que andar na diagonal contra uma parede faça a câmera **deslizar** ao longo dela.
+
+### 5. Da CPU para a tela
 
 A imagem é gerada num buffer de **320 × 240** pixels RGB (resolução baixa de propósito: cada pixel custa um raio testado contra a cena inteira, a cada quadro). Esse buffer é enviado para uma textura criada uma única vez no `init()` e atualizada a cada quadro com `glTexSubImage2D`, e depois esticado numa janela de 960 × 720 com filtro `GL_NEAREST`.
 
@@ -141,7 +147,7 @@ A planta da sala é só uma lista de vértices `(x, z)` em `cena.h` — as pared
 - [x] **Etapa 1** — Janela + buffer de pixels exibido como textura
 - [x] **Etapa 2** — Câmera (yaw/pitch) e um raio por pixel
 - [x] **Etapa 3** — Interseção com a sala, a mesa e a esfera
-- [ ] **Etapa 4** — Andar pela sala (WASD)
+- [x] **Etapa 4** — Andar pela sala (WASD + mouse) com colisão por raios
 - [ ] **Etapa 5** — Iluminação por pixel (ambiente, difusa, especular)
 - [ ] **Etapa 6** — Sombras com raio até a luz e luz em movimento
 - [ ] **Etapa 7** — Modo tour com curva de Bézier
@@ -152,6 +158,7 @@ A planta da sala é só uma lista de vértices `(x, z)` em `cena.h` — as pared
 
 - **3D de verdade, não 2.5D.** O ray-casting "clássico" de labirintos lança um raio por *coluna* sobre um mapa 2D — exatamente o 2.5D que o enunciado proíbe. Optamos por um raio por *pixel* com direção 3D, o que permite olhar para cima e para baixo e ter objetos em alturas diferentes.
 - **Desempenho.** Ray-casting na CPU é caro: pixels × objetos × quadros por segundo. Por isso a imagem é gerada em 320 × 240 e esticada na janela.
+- **Atravessando a mesa.** A primeira versão da colisão usava só dois raios (olhos e joelhos), e a câmera passava direto pela mesa: o tampo, a 0,75 m, ficava entre os dois raios, e o raio dos joelhos passava entre os pés. Um teste automático simulando a tecla W revelou o problema; a solução foi a cortina de raios espaçados menos que a espessura do tampo.
 - **Validar cada camada separadamente.** Antes de qualquer raio, a etapa 1 exibiu só um degradê, para garantir que indexação, orientação e envio da textura estavam corretos. Assim, erros nas etapas seguintes só podiam estar na matemática nova.
 
 ## 🔭 O que pode ser melhorado
