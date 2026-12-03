@@ -5,6 +5,7 @@
  * Etapa 2: câmera e um raio por pixel.
  * Etapa 3: interseção com a sala, a mesa e a esfera (menor t vence).
  * Etapa 4: andar com WASD + mouse, com colisão feita por raios.
+ * Etapa 5: iluminação de Phong por pixel e interruptor (picking por raio).
  *
  * Ideia geral: quem calcula a cor de cada pixel é o NOSSO código (na CPU),
  * não o OpenGL. Guardamos as cores num buffer na memória, enviamos esse
@@ -14,6 +15,7 @@
  */
 
 #include <GL/glut.h>
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <vector>
@@ -21,6 +23,7 @@
 #include "vec3.h"
 #include "intersecao.h"
 #include "cena.h"
+#include "iluminacao.h"
 
 // ---------------------------------------------------------------------------
 // Configuração
@@ -112,6 +115,11 @@ Vec3 direcaoDoRaio(int x, int y)
 // y = 0 é a linha de baixo, como nas coordenadas de textura do OpenGL.
 void setPixel(int x, int y, float r, float g, float b)
 {
+    // Garante que cada componente fique entre 0 e 1.
+    r = std::min(std::max(r, 0.0f), 1.0f);
+    g = std::min(std::max(g, 0.0f), 1.0f);
+    b = std::min(std::max(b, 0.0f), 1.0f);
+
     int i = (y * LARGURA_BUFFER + x) * 3;
     buffer[i + 0] = (unsigned char)(r * 255.0f);
     buffer[i + 1] = (unsigned char)(g * 255.0f);
@@ -121,7 +129,7 @@ void setPixel(int x, int y, float r, float g, float b)
 // Decide a cor de um pixel. É aqui que o ray-casting acontece:
 // 1. monta o raio que sai da câmera e passa pelo pixel;
 // 2. testa contra todos os objetos e fica com o mais próximo;
-// 3. o pixel recebe a cor desse objeto (preto se não acertou nada).
+// 3. calcula a iluminação nesse ponto (preto se não acertou nada).
 Vec3 calcularCor(int x, int y)
 {
     Raio raio;
@@ -132,7 +140,19 @@ Vec3 calcularCor(int x, int y)
     if (!intersectarCena(raio, acerto))
         return Vec3(0.0f, 0.0f, 0.0f);
 
-    return acerto.cor;
+    return iluminar(raio, acerto);
+}
+
+// Desenha uma pequena mira "+" no centro da imagem: mostra para onde
+// aponta o raio usado para acionar o interruptor (tecla E).
+void desenharMira()
+{
+    int cx = LARGURA_BUFFER / 2, cy = ALTURA_BUFFER / 2;
+    for (int i = -3; i <= 3; i++) {
+        if (i == 0) continue;  // deixa o centro vazado
+        setPixel(cx + i, cy, 1.0f, 1.0f, 1.0f);
+        setPixel(cx, cy + i, 1.0f, 1.0f, 1.0f);
+    }
 }
 
 // Preenche o buffer inteiro: um raio por pixel.
@@ -144,6 +164,7 @@ void renderizarCena()
             setPixel(x, y, cor.x, cor.y, cor.z);
         }
     }
+    desenharMira();
 }
 
 // ---------------------------------------------------------------------------
@@ -310,12 +331,29 @@ void definirCapturaMouse(bool capturar)
                         glutGet(GLUT_WINDOW_HEIGHT) / 2);
 }
 
-// Teclado (tecla apertada): ESC sai, TAB prende/solta o mouse, o resto
-// marca a tecla como pressionada.
+// PICKING POR RAY-CASTING: lança um raio do centro da tela (para onde a
+// câmera olha). Se ele atingir o interruptor perto o bastante, alterna a luz.
+const float ALCANCE_MAO = 2.0f;  // metros
+
+void usarInterruptor()
+{
+    Raio raio;
+    raio.origem  = camera.posicao;
+    raio.direcao = camera.frente;
+
+    Acerto acerto;
+    if (intersectarCena(raio, acerto) &&
+        acerto.objeto == OBJ_INTERRUPTOR && acerto.t <= ALCANCE_MAO)
+        luzLigada = !luzLigada;
+}
+
+// Teclado (tecla apertada): ESC sai, TAB prende/solta o mouse, E usa o
+// interruptor, o resto marca a tecla como pressionada.
 void keyboard(unsigned char key, int, int)
 {
     if (key == 27) exit(0);
     if (key == '\t') { definirCapturaMouse(!mouseCapturado); return; }
+    if (key == 'e' || key == 'E') { usarInterruptor(); return; }
     teclaPressionada[std::tolower(key)] = true;
 }
 

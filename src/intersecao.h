@@ -31,11 +31,24 @@ struct Raio {
     Vec3 pontoEm(float t) const { return origem + direcao * t; }
 };
 
+// Como uma superfície reage à luz (modelo de Phong, prática 04).
+struct Material {
+    Vec3  cor;                // cor difusa: a "cor" do objeto
+    float especular = 0.0f;   // intensidade do reflexo da lâmpada (0 = fosco)
+    float brilho    = 1.0f;   // expoente: quanto maior, menor e mais nítido o reflexo
+    Vec3  emissao;            // luz própria (ex.: a lâmpada acesa); não depende de luz
+};
+
+// Identificadores para saber QUAL objeto o raio atingiu (picking).
+const int OBJ_COMUM       = 0;
+const int OBJ_INTERRUPTOR = 1;
+
 // Informações sobre o objeto mais próximo atingido pelo raio.
 struct Acerto {
-    float t = INFINITO;  // distância até o ponto atingido
-    Vec3  normal;        // vetor perpendicular à superfície (usado na etapa 5)
-    Vec3  cor;           // cor do objeto atingido
+    float    t = INFINITO;     // distância até o ponto atingido
+    Vec3     normal;           // vetor perpendicular à superfície
+    Material material;         // material do objeto atingido
+    int      objeto = OBJ_COMUM;
 
     bool acertou() const { return t < INFINITO; }
 };
@@ -45,7 +58,8 @@ struct Acerto {
 // Ex.: chão y = 0 -> normal (0,1,0), d = 0.
 // ---------------------------------------------------------------------------
 inline bool intersectarPlano(const Raio& raio, Vec3 normal, float d,
-                             Vec3 cor, Acerto& acerto)
+                             const Material& material, Acerto& acerto,
+                             int objeto = OBJ_COMUM)
 {
     // Se o raio é paralelo ao plano, nunca o atinge.
     float denom = dot(normal, raio.direcao);
@@ -59,7 +73,8 @@ inline bool intersectarPlano(const Raio& raio, Vec3 normal, float d,
     acerto.t = t;
     // A normal deve apontar para o lado de onde o raio veio.
     acerto.normal = (denom > 0) ? normal * -1.0f : normal;
-    acerto.cor = cor;
+    acerto.material = material;
+    acerto.objeto = objeto;
     return true;
 }
 
@@ -69,7 +84,8 @@ inline bool intersectarPlano(const Raio& raio, Vec3 normal, float d,
 // ---------------------------------------------------------------------------
 inline bool intersectarParede(const Raio& raio, float x1, float z1,
                               float x2, float z2, float h,
-                              Vec3 cor, Acerto& acerto)
+                              const Material& material, Acerto& acerto,
+                              int objeto = OBJ_COMUM)
 {
     Vec3 a(x1, 0.0f, z1);
     Vec3 ab(x2 - x1, 0.0f, z2 - z1);  // vetor ao longo da parede
@@ -91,7 +107,8 @@ inline bool intersectarParede(const Raio& raio, float x1, float z1,
 
     acerto.t = t;
     acerto.normal = (denom > 0) ? normal * -1.0f : normal;
-    acerto.cor = cor;
+    acerto.material = material;
+    acerto.objeto = objeto;
     return true;
 }
 
@@ -102,7 +119,8 @@ inline bool intersectarParede(const Raio& raio, float x1, float z1,
 // caixa onde os três intervalos se sobrepõem.
 // ---------------------------------------------------------------------------
 inline bool intersectarCaixa(const Raio& raio, Vec3 minimo, Vec3 maximo,
-                             Vec3 cor, Acerto& acerto)
+                             const Material& material, Acerto& acerto,
+                             int objeto = OBJ_COMUM)
 {
     float o[3]  = {raio.origem.x, raio.origem.y, raio.origem.z};
     float d[3]  = {raio.direcao.x, raio.direcao.y, raio.direcao.z};
@@ -137,7 +155,8 @@ inline bool intersectarCaixa(const Raio& raio, Vec3 minimo, Vec3 maximo,
     if (eixoEntrada == 1) n = Vec3(0, sinalEntrada, 0);
     if (eixoEntrada == 2) n = Vec3(0, 0, sinalEntrada);
     acerto.normal = n;
-    acerto.cor = cor;
+    acerto.material = material;
+    acerto.objeto = objeto;
     return true;
 }
 
@@ -146,7 +165,8 @@ inline bool intersectarCaixa(const Raio& raio, Vec3 minimo, Vec3 maximo,
 // Substituindo P(t) dá uma equação do 2º grau em t (Bhaskara).
 // ---------------------------------------------------------------------------
 inline bool intersectarEsfera(const Raio& raio, Vec3 centro, float r,
-                              Vec3 cor, Acerto& acerto)
+                              const Material& material, Acerto& acerto,
+                              int objeto = OBJ_COMUM)
 {
     // Com a direção unitária: t^2 + 2*b*t + c = 0
     Vec3 oc = raio.origem - centro;
@@ -162,7 +182,8 @@ inline bool intersectarEsfera(const Raio& raio, Vec3 centro, float r,
 
     acerto.t = t;
     acerto.normal = normalize(raio.pontoEm(t) - centro);
-    acerto.cor = cor;
+    acerto.material = material;
+    acerto.objeto = objeto;
     return true;
 }
 

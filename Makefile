@@ -6,7 +6,7 @@ CXX      = g++
 CXXFLAGS = -std=c++17 -O2 -Wall -Wextra
 LIBS     = -lglut -lGLU -lGL -lm
 
-raycaster: src/main.cpp src/vec3.h src/intersecao.h src/cena.h
+raycaster: src/main.cpp src/vec3.h src/intersecao.h src/cena.h src/iluminacao.h
 	$(CXX) $(CXXFLAGS) src/main.cpp -o $@ $(LIBS)
 
 run: raycaster
