@@ -51,8 +51,9 @@ inline Vec3 iluminar(const Raio& raio, const Acerto& acerto)
 
     Vec3 P = raio.pontoEm(acerto.t);              // ponto atingido
     Vec3 N = acerto.normal;                       // normal da superfície
-    Vec3 paraLuz = LAMPADA_POSICAO - P;
+    Vec3 paraLuz = lampadaPosicao - P;
     float d = length(paraLuz);                    // distância até a lâmpada
+    if (d < 1e-6f) return cor;
     Vec3 L = paraLuz * (1.0f / d);                // direção até a lâmpada
     Vec3 V = raio.direcao * -1.0f;                // direção até a câmera
 
@@ -63,6 +64,19 @@ inline Vec3 iluminar(const Raio& raio, const Acerto& acerto)
     // zero quando está de lado ou de costas para ela.
     float NdotL = dot(N, L);
     if (NdotL <= 0.0f) return cor;
+
+    // Raio de sombra: parte ligeiramente afastado da superfície (evita auto-acne)
+    // em direção à lâmpada. Se bater em algo antes de alcançá-la, fica só no ambiente.
+    Raio raioSombra;
+    raioSombra.origem = P + N * 1e-3f;
+    Vec3 paraLuzSombra = lampadaPosicao - raioSombra.origem;
+    float dSombra = length(paraLuzSombra);
+    if (dSombra > 1e-5f) {
+        raioSombra.direcao = paraLuzSombra * (1.0f / dSombra);
+        if (temSombra(raioSombra, dSombra))
+            return cor;
+    }
+
     Vec3 difusa = m.cor * NdotL;
 
     // Especular (Phong): R é L refletido em torno da normal. Quanto mais R

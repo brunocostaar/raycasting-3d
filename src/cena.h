@@ -76,11 +76,30 @@ const std::vector<Esfera> ESFERAS = {
 // Estado da luz: o interruptor alterna este valor (tecla E).
 inline bool luzLigada = true;
 
-// Bulbo da lâmpada: esfera pequena logo abaixo do teto, sobre a mesa.
-// A luz pontual sai do centro dele.
-const Vec3  LAMPADA_POSICAO(MESA_X, ALTURA_TETO - 0.15f, MESA_Z);
+// Bulbo da lâmpada: esfera pequena abaixo do teto, sobre a mesa.
+// A luz pontual sai do centro dele, e ele se move em uma trajetória fechada
+// no vão central da sala (pausável com a tecla L).
+inline Vec3  lampadaPosicao(MESA_X, ALTURA_TETO - 0.15f, MESA_Z);
+inline bool  luzEmMovimento = true;
+inline float tempoLuz = 0.0f;
 const float LAMPADA_RAIO = 0.08f;
 const Vec3  LAMPADA_COR(1.0f, 0.92f, 0.80f);   // branco-quente
+
+inline void atualizarLuz(float dt)
+{
+    if (!luzEmMovimento) return;
+    tempoLuz += dt;
+
+    // Lemniscata ("8") no vão central da sala (x em [2.4, 5.4], z em [2.7, 4.5],
+    // y em [2.25, 2.65]), sempre distante das paredes, do teto e da esfera.
+    const float velocidade = 0.75f;  // rad/s
+    float fase = tempoLuz * velocidade;
+    lampadaPosicao = Vec3(
+        MESA_X + 1.50f * std::sin(fase),
+        2.45f  + 0.20f * std::cos(2.0f * fase),
+        MESA_Z - 0.90f * std::sin(2.0f * fase)
+    );
+}
 
 // Acesa, o bulbo tem luz própria (emissão); apagada, é só vidro cinza.
 const Material MAT_BULBO_ACESO  = {Vec3(0, 0, 0), 0.0f, 1.0f, LAMPADA_COR};
@@ -118,13 +137,43 @@ inline bool intersectarCena(const Raio& raio, Acerto& acerto)
         intersectarEsfera(raio, e.centro, e.raio, e.material, acerto);
 
     // Bulbo e interruptor: o material depende do estado da luz.
-    intersectarEsfera(raio, LAMPADA_POSICAO, LAMPADA_RAIO,
+    intersectarEsfera(raio, lampadaPosicao, LAMPADA_RAIO,
                       luzLigada ? MAT_BULBO_ACESO : MAT_BULBO_APAGADO, acerto);
     intersectarCaixa(raio, INTERRUPTOR_MIN, INTERRUPTOR_MAX,
                      luzLigada ? MAT_INTERRUPTOR_LIGADO : MAT_INTERRUPTOR_DESLIGADO,
                      acerto, OBJ_INTERRUPTOR);
 
     return acerto.acertou();
+}
+
+// Raio de sombra: retorna true se algum objeto opaco bloqueia o caminho entre
+// a superfície e a lâmpada (antes de distMax). Não testa o próprio bulbo da
+// lâmpada nem chão/teto (a origem e a lâmpada já estão dentro da sala).
+inline bool temSombra(const Raio& raio, float distMax)
+{
+    Acerto acerto;
+    acerto.t = distMax;
+
+    for (size_t i = 0; i < PLANTA.size(); i++) {
+        const PontoPlanta& a = PLANTA[i];
+        const PontoPlanta& b = PLANTA[(i + 1) % PLANTA.size()];
+        if (intersectarParede(raio, a.x, a.z, b.x, b.z, ALTURA_TETO, MAT_PAREDE, acerto))
+            return true;
+    }
+
+    for (const Caixa& c : CAIXAS)
+        if (intersectarCaixa(raio, c.minimo, c.maximo, c.material, acerto))
+            return true;
+
+    for (const Esfera& e : ESFERAS)
+        if (intersectarEsfera(raio, e.centro, e.raio, e.material, acerto))
+            return true;
+
+    if (intersectarCaixa(raio, INTERRUPTOR_MIN, INTERRUPTOR_MAX,
+                         MAT_INTERRUPTOR_LIGADO, acerto))
+        return true;
+
+    return false;
 }
 
 #endif

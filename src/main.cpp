@@ -6,6 +6,8 @@
  * Etapa 3: interseção com a sala, a mesa e a esfera (menor t vence).
  * Etapa 4: andar com WASD + mouse, com colisão feita por raios.
  * Etapa 5: iluminação de Phong por pixel e interruptor (picking por raio).
+ * Etapa 6: sombras com raio até a luz e lâmpada em movimento.
+ * Etapa 7: modo tour automático com curva paramétrica de Bézier cúbica.
  *
  * Ideia geral: quem calcula a cor de cada pixel é o NOSSO código (na CPU),
  * não o OpenGL. Guardamos as cores num buffer na memória, enviamos esse
@@ -14,16 +16,23 @@
  * a imagem que o ray-casting gerou.
  */
 
-#include <GL/glut.h>
+#include <GL/freeglut.h>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 
 #include "vec3.h"
 #include "intersecao.h"
 #include "cena.h"
 #include "iluminacao.h"
+#include "curva.h"
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+#include <GL/glx.h>
+#include <X11/Xatom.h>
+#endif
 
 // ---------------------------------------------------------------------------
 // Configuração
@@ -48,6 +57,11 @@ std::vector<unsigned char> buffer(LARGURA_BUFFER * ALTURA_BUFFER * 3);
 
 // Identificador da textura na GPU onde a imagem é exibida.
 GLuint textura = 0;
+
+// Estado do modo tour (Etapa 7 - curva de Bézier).
+const float VELOCIDADE_TOUR = 1.6f;     // metros por segundo ao longo do caminho
+bool  modoTour      = false;
+float progressoTour = 0.0f;
 
 // ---------------------------------------------------------------------------
 // Câmera
@@ -164,7 +178,8 @@ void renderizarCena()
             setPixel(x, y, cor.x, cor.y, cor.z);
         }
     }
-    desenharMira();
+    if (!modoTour)
+        desenharMira();
 }
 
 // ---------------------------------------------------------------------------
@@ -222,10 +237,14 @@ void display()
     glutSwapBuffers();
 }
 
+void resetarEstadoMouse();
+void atualizarTravaMouse(bool centralizar);
+
 // Ajusta a área de desenho quando a janela muda de tamanho.
 void reshape(int w, int h)
 {
     glViewport(0, 0, w, h);
+    atualizarTravaMouse(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -240,7 +259,7 @@ void reshape(int w, int h)
 
 const float VELOCIDADE_ANDAR = 2.0f;                // metros por segundo
 const float VELOCIDADE_GIRO  = 90.0f * PI / 180.0f; // setas: radianos por segundo
-const float SENSIBILIDADE_MOUSE = 0.0025f;          // radianos por pixel
+const float SENSIBILIDADE_MOUSE = 0.0015f;          // radianos por pixel
 const float RAIO_CORPO = 0.3f;   // distância mínima entre a câmera e um obstáculo
 
 // Raios de colisão: uma "cortina" de raios do chão até os olhos, a cada
@@ -251,10 +270,132 @@ const float COLISAO_ALTURA_MIN = 0.05f;
 const float COLISAO_ALTURA_MAX = 1.60f;   // altura dos olhos
 const float COLISAO_ESPACAMENTO = 0.04f;
 
+enum EstadoWarpMouse { WARP_NENHUM, WARP_ENVIADO, WARP_CONFIRMANDO };
+
 bool teclaPressionada[256] = {false};   // W, A, S, D...
 bool setaPressionada[4]    = {false};   // esquerda, direita, cima, baixo
 bool mouseCapturado = true;             // cursor preso na janela?
+bool emTelaCheia    = false;            // janela em modo tela cheia?
+bool janelaVisivel  = true;             // evita segurar grab se minimizada/coberta
+bool pointerGrabAtivo = false;          // grab X11 ativo em tela cheia?
 int  tempoAnterior  = 0;                // em milissegundos
+
+bool temUltimoMouse  = false;
+int  ultimoMouseX    = 0;
+int  ultimoMouseY    = 0;
+bool warpSuportado   = true;
+bool warpConfirmado  = false;
+int  eventosSemWarp  = 0;
+EstadoWarpMouse estadoWarp = WARP_NENHUM;
+
+void resetarEstadoMouse()
+{
+    temUltimoMouse = false;
+    estadoWarp     = WARP_NENHUM;
+    eventosSemWarp = 0;
+}
+
+bool detectarTelaCheia()
+{
+    if (glutGet(GLUT_FULL_SCREEN) != 0)
+        return true;
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+    Display* dpy = glXGetCurrentDisplay();
+    Window   win = static_cast<Window>(glXGetCurrentDrawable());
+    if (dpy != nullptr && win != 0) {
+        Atom netWmState = XInternAtom(dpy, "_NET_WM_STATE", True);
+        Atom fullscreen = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", True);
+        if (netWmState != None && fullscreen != None) {
+            Atom actualType = None;
+            int actualFormat = 0;
+            unsigned long nItems = 0, bytesAfter = 0;
+            unsigned char* prop = nullptr;
+            if (XGetWindowProperty(dpy, win, netWmState, 0, 1024, False,
+                                   XA_ATOM, &actualType, &actualFormat,
+                                   &nItems, &bytesAfter, &prop) == Success &&
+                prop != nullptr) {
+                Atom* atoms = reinterpret_cast<Atom*>(prop);
+                for (unsigned long i = 0; i < nItems; i++) {
+                    if (atoms[i] == fullscreen) {
+                        XFree(prop);
+                        return true;
+                    }
+                }
+                XFree(prop);
+            }
+        }
+    }
+#endif
+
+    int sw = glutGet(GLUT_SCREEN_WIDTH);
+    int sh = glutGet(GLUT_SCREEN_HEIGHT);
+    int w  = glutGet(GLUT_WINDOW_WIDTH);
+    int h  = glutGet(GLUT_WINDOW_HEIGHT);
+    return sw > 0 && sh > 0 && w >= sw && h >= sh;
+}
+
+void centralizarCursor()
+{
+    int w = glutGet(GLUT_WINDOW_WIDTH);
+    int h = glutGet(GLUT_WINDOW_HEIGHT);
+    if (w <= 0 || h <= 0) return;
+
+    estadoWarp     = WARP_ENVIADO;
+    eventosSemWarp = 0;
+    glutWarpPointer(w / 2, h / 2);
+#if !defined(_WIN32) && !defined(__APPLE__)
+    if (Display* dpy = glXGetCurrentDisplay())
+        XFlush(dpy);
+#endif
+}
+
+void atualizarGrabX11(bool prender)
+{
+#if !defined(_WIN32) && !defined(__APPLE__)
+    Display* dpy = glXGetCurrentDisplay();
+    Window   win = static_cast<Window>(glXGetCurrentDrawable());
+    if (dpy == nullptr || win == 0) return;
+
+    if (prender && !pointerGrabAtivo) {
+        int res = XGrabPointer(
+            dpy, win, True,
+            PointerMotionMask | ButtonPressMask | ButtonReleaseMask,
+            GrabModeAsync, GrabModeAsync, win, None, CurrentTime);
+        pointerGrabAtivo = (res == GrabSuccess);
+        XFlush(dpy);
+    } else if (!prender && pointerGrabAtivo) {
+        XUngrabPointer(dpy, CurrentTime);
+        pointerGrabAtivo = false;
+        XFlush(dpy);
+    }
+#else
+    (void)prender;
+#endif
+}
+
+void atualizarTravaMouse(bool centralizar)
+{
+    bool telaCheiaAntes = emTelaCheia;
+    emTelaCheia = detectarTelaCheia();
+
+    if (emTelaCheia && !telaCheiaAntes) {
+        warpSuportado  = true;
+        warpConfirmado = false;
+    }
+
+    glutSetCursor(mouseCapturado ? GLUT_CURSOR_NONE : GLUT_CURSOR_LEFT_ARROW);
+
+    bool deveCapturar     = mouseCapturado && !modoTour;
+    bool deveTravarCentro = deveCapturar && emTelaCheia && janelaVisivel && warpSuportado;
+    atualizarGrabX11(deveTravarCentro);
+
+    if (centralizar && deveCapturar) {
+        resetarEstadoMouse();
+        if (warpSuportado)
+            centralizarCursor();
+    }
+}
 
 // Mantém o pitch entre -89° e 89°: em 90° a frente ficaria paralela ao
 // cima do mundo e o produto vetorial da base da câmera daria zero.
@@ -321,14 +462,66 @@ void atualizarMovimento(float dt)
     if (caminhoLivre(dz)) camera.posicao += dz;
 }
 
+// Orienta a câmera na direção de um ponto alvo no espaço.
+void apontarCameraPara(const Vec3& alvo)
+{
+    Vec3 dir = alvo - camera.posicao;
+    float dist = length(dir);
+    if (dist < 1e-6f) return;
+
+    dir = dir * (1.0f / dist);
+    camera.yaw   = std::atan2(dir.x, -dir.z);
+    camera.pitch = std::asin(std::min(std::max(dir.y, -0.999f), 0.999f));
+    limitarPitch();
+    atualizarCamera();
+}
+
+// Avança a câmera ao longo da curva fechada de Bézier (velocidade constante).
+void atualizarTour(float dt)
+{
+    Vec3 pos, tangente, alvo, tangenteAlvo;
+    avaliarCaminhoBezier(TOUR_CAMINHO, progressoTour, pos, tangente);
+    avaliarCaminhoBezier(TOUR_ALVOS,   progressoTour, alvo, tangenteAlvo);
+
+    camera.posicao = pos;
+    apontarCameraPara(alvo);
+
+    // Divide por |B'(u)| para manter velocidade espacial constante mesmo entre
+    // segmentos de comprimentos diferentes.
+    float velCurva = std::max(length(tangente), 0.2f);
+    progressoTour += (VELOCIDADE_TOUR * dt) / velCurva;
+    float total = (float)TOUR_CAMINHO.size();
+    if (progressoTour >= total)
+        progressoTour = std::fmod(progressoTour, total);
+}
+
+void alternarModoTour()
+{
+    modoTour = !modoTour;
+    if (modoTour) {
+        progressoTour = 0.0f;
+        atualizarTour(0.0f);
+        resetarEstadoMouse();
+        atualizarTravaMouse(false);
+    } else {
+        // Restaura a altura padrão dos olhos para retomar a caminhada na sala.
+        camera.posicao.y = 1.6f;
+        atualizarTravaMouse(true);
+    }
+}
+
 // Prende ou solta o cursor do mouse.
 void definirCapturaMouse(bool capturar)
 {
     mouseCapturado = capturar;
-    glutSetCursor(capturar ? GLUT_CURSOR_NONE : GLUT_CURSOR_LEFT_ARROW);
-    if (capturar)
-        glutWarpPointer(glutGet(GLUT_WINDOW_WIDTH) / 2,
-                        glutGet(GLUT_WINDOW_HEIGHT) / 2);
+    atualizarTravaMouse(capturar);
+}
+
+// Alterna entre modo janela e tela cheia.
+void alternarTelaCheia()
+{
+    glutFullScreenToggle();
+    atualizarTravaMouse(true);
 }
 
 // PICKING POR RAY-CASTING: lança um raio do centro da tela (para onde a
@@ -347,13 +540,19 @@ void usarInterruptor()
         luzLigada = !luzLigada;
 }
 
-// Teclado (tecla apertada): ESC sai, TAB prende/solta o mouse, E usa o
-// interruptor, o resto marca a tecla como pressionada.
+// Teclado (tecla apertada): ESC sai, TAB prende/solta o mouse, F/F11 alterna
+// tela cheia, E usa o interruptor, L pausa/retoma a luz, T liga/desliga o tour.
 void keyboard(unsigned char key, int, int)
 {
-    if (key == 27) exit(0);
+    if (key == 27) {
+        atualizarGrabX11(false);
+        exit(0);
+    }
     if (key == '\t') { definirCapturaMouse(!mouseCapturado); return; }
+    if (key == 'f' || key == 'F') { alternarTelaCheia(); return; }
     if (key == 'e' || key == 'E') { usarInterruptor(); return; }
+    if (key == 'l' || key == 'L') { luzEmMovimento = !luzEmMovimento; return; }
+    if (key == 't' || key == 'T') { alternarModoTour(); return; }
     teclaPressionada[std::tolower(key)] = true;
 }
 
@@ -377,6 +576,7 @@ int indiceSeta(int key)
 
 void teclasEspeciais(int key, int, int)
 {
+    if (key == GLUT_KEY_F11) { alternarTelaCheia(); return; }
     int i = indiceSeta(key);
     if (i >= 0) setaPressionada[i] = true;
 }
@@ -387,24 +587,135 @@ void teclasEspeciaisUp(int key, int, int)
     if (i >= 0) setaPressionada[i] = false;
 }
 
-// Mouse: o quanto ele se afastou do centro da janela vira giro da câmera.
-// Depois o cursor é devolvido ao centro, para nunca bater na borda da tela.
+// Mouse: calcula o deslocamento relativo entre eventos consecutivos.
+// Em tela cheia, prende o cursor na janela e o mantém centralizado na mira;
+// em modo janela, só recentraliza perto das bordas.
 void movimentoMouse(int x, int y)
 {
-    if (!mouseCapturado) return;
+    if (!mouseCapturado || modoTour) return;
 
-    int cx = glutGet(GLUT_WINDOW_WIDTH) / 2;
-    int cy = glutGet(GLUT_WINDOW_HEIGHT) / 2;
-    int dx = x - cx;
-    int dy = y - cy;
-    if (dx == 0 && dy == 0) return;  // evento gerado pelo próprio warp
+    if (emTelaCheia && janelaVisivel && warpSuportado && !pointerGrabAtivo)
+        atualizarGrabX11(true);
 
-    camera.yaw   += dx * SENSIBILIDADE_MOUSE;
-    camera.pitch -= dy * SENSIBILIDADE_MOUSE;  // y da tela cresce para baixo
-    limitarPitch();
-    atualizarCamera();
+    int w  = glutGet(GLUT_WINDOW_WIDTH);
+    int h  = glutGet(GLUT_WINDOW_HEIGHT);
+    int cx = w / 2;
+    int cy = h / 2;
 
-    glutWarpPointer(cx, cy);
+    if (!temUltimoMouse) {
+        if (x == cx && y == cy) {
+            if (warpConfirmado) {
+                ultimoMouseX   = cx;
+                ultimoMouseY   = cy;
+                temUltimoMouse = true;
+                estadoWarp     = WARP_NENHUM;
+                eventosSemWarp = 0;
+            }
+            return;  // ignora evento sintético inicial sem presumir warp real
+        }
+        ultimoMouseX   = x;
+        ultimoMouseY   = y;
+        temUltimoMouse = true;
+        estadoWarp     = WARP_NENHUM;
+        eventosSemWarp = 0;
+        return;
+    }
+
+    int dx = 0;
+    int dy = 0;
+
+    if (estadoWarp == WARP_ENVIADO) {
+        if (x == cx && y == cy) {
+            if (warpConfirmado) {
+                ultimoMouseX   = cx;
+                ultimoMouseY   = cy;
+                estadoWarp     = WARP_NENHUM;
+                eventosSemWarp = 0;
+            } else {
+                estadoWarp = WARP_CONFIRMANDO;
+            }
+            return;
+        }
+        int distCentro = std::abs(x - cx) + std::abs(y - cy);
+        int distUltimo = std::abs(x - ultimoMouseX) + std::abs(y - ultimoMouseY);
+        if (distCentro * 2 < distUltimo) {
+            dx = x - cx;
+            dy = y - cy;
+            warpConfirmado = true;
+            estadoWarp     = WARP_NENHUM;
+            eventosSemWarp = 0;
+        } else {
+            dx = x - ultimoMouseX;
+            dy = y - ultimoMouseY;
+            if (++eventosSemWarp > 32) {
+                warpSuportado  = false;
+                estadoWarp     = WARP_NENHUM;
+                eventosSemWarp = 0;
+                atualizarGrabX11(false);
+            }
+        }
+    } else if (estadoWarp == WARP_CONFIRMANDO) {
+        if (x == cx && y == cy) return;
+        int distCentro = std::abs(x - cx) + std::abs(y - cy);
+        int distUltimo = std::abs(x - ultimoMouseX) + std::abs(y - ultimoMouseY);
+        if (distCentro < distUltimo) {
+            dx = x - cx;
+            dy = y - cy;
+            warpConfirmado = true;
+        } else {
+            dx = x - ultimoMouseX;
+            dy = y - ultimoMouseY;
+            warpSuportado  = false;
+            atualizarGrabX11(false);
+        }
+        estadoWarp     = WARP_NENHUM;
+        eventosSemWarp = 0;
+    } else {
+        dx = x - ultimoMouseX;
+        dy = y - ultimoMouseY;
+    }
+
+    ultimoMouseX = x;
+    ultimoMouseY = y;
+
+    if (dx == 0 && dy == 0) return;
+
+    // Ignora teletransportes extremos de cursor (ex.: mudança de foco).
+    const int MAX_DELTA_MOUSE = 250;
+    if (std::abs(dx) <= MAX_DELTA_MOUSE && std::abs(dy) <= MAX_DELTA_MOUSE) {
+        camera.yaw   += dx * SENSIBILIDADE_MOUSE;
+        camera.pitch -= dy * SENSIBILIDADE_MOUSE;  // y da tela cresce para baixo
+        limitarPitch();
+        atualizarCamera();
+    }
+
+    if (warpSuportado && estadoWarp == WARP_NENHUM && w > 0 && h > 0) {
+        if (emTelaCheia) {
+            int distCentro = std::abs(x - cx) + std::abs(y - cy);
+            if ((warpConfirmado && (x != cx || y != cy)) ||
+                (!warpConfirmado && distCentro >= 40)) {
+                centralizarCursor();
+            }
+        } else {
+            int margem = std::min(80, std::min(w, h) / 4);
+            if (margem > 0 &&
+                (x < margem || x >= w - margem || y < margem || y >= h - margem)) {
+                centralizarCursor();
+            }
+        }
+    }
+}
+
+void entradaMouse(int)
+{
+    temUltimoMouse = false;
+}
+
+void statusJanela(int state)
+{
+    bool visivelAntes = janelaVisivel;
+    janelaVisivel = (state != GLUT_HIDDEN && state != GLUT_FULLY_COVERED);
+    atualizarTravaMouse(!visivelAntes && janelaVisivel && emTelaCheia);
 }
 
 // Chamado sempre que o programa está ocioso: mede o tempo desde o último
@@ -416,7 +727,11 @@ void idle()
     tempoAnterior = agora;
     if (dt > 0.1f) dt = 0.1f;  // evita "teleporte" depois de uma pausa longa
 
-    atualizarMovimento(dt);
+    atualizarLuz(dt);
+    if (modoTour)
+        atualizarTour(dt);
+    else
+        atualizarMovimento(dt);
     glutPostRedisplay();
 }
 
@@ -445,6 +760,8 @@ int main(int argc, char** argv)
     glutSpecialUpFunc(teclasEspeciaisUp);
     glutPassiveMotionFunc(movimentoMouse);  // mouse se movendo sem clique
     glutMotionFunc(movimentoMouse);         // ... e com botão pressionado
+    glutEntryFunc(entradaMouse);            // evita salto ao sair/entrar na janela
+    glutWindowStatusFunc(statusJanela);     // solta o grab se a janela for ocultada
     glutIdleFunc(idle);
 
     glutIgnoreKeyRepeat(1);  // só queremos "apertou" e "soltou", sem repetição

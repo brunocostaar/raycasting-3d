@@ -54,6 +54,9 @@ make clean  # apaga o executável
 | Mouse | Olhar ao redor (cursor preso na janela) |
 | `←` `→` `↑` `↓` | Girar a câmera sem o mouse |
 | `E` | Usar o interruptor (mire nele com a cruz `+`, a até 2 m) |
+| `L` | Pausar / retomar o movimento da lâmpada |
+| `T` | Ligar / desligar o modo tour (curva de Bézier) |
+| `F` ou `F11` | Alternar tela cheia (prende o mouse na mira central) |
 | `Tab` | Prender / soltar o cursor do mouse |
 | `Esc` | Sair |
 
@@ -128,7 +131,13 @@ atenuação = 1 / (kc + kl·d + kq·d²)
   <img src="docs/img/vista_inicial.png" width="400" alt="Sala com a luz acesa">
 </p>
 
-### 5. Picking: o interruptor
+### 5. Sombras com raio até a luz e luz em movimento
+
+Para saber se um ponto `P` recebe luz direta ou está na sombra, o programa lança um **raio de sombra** de `P + N·0,001` em direção à lâmpada. Se esse raio atingir qualquer parede, caixa, esfera ou o interruptor antes de alcançar a lâmpada (`t < d`), `P` recebe apenas a luz ambiente.
+
+A lâmpada também percorre continuamente uma trajetória fechada em formato de "8" (lemniscata) no vão central da sala, fazendo com que as sombras da esfera, da mesa e das quinas das paredes se movam em tempo real. A tecla `L` pausa ou retoma esse movimento.
+
+### 6. Picking: o interruptor
 
 Apertar `E` lança **um raio a partir do centro da tela** (a cruz `+`). Se o objeto mais próximo atingido for o interruptor, a menos de 2 m, a luz alterna. É o mesmo `intersectarCena` que desenha a imagem, usado para descobrir *em que* o jogador está mirando.
 
@@ -137,11 +146,15 @@ Apertar `E` lança **um raio a partir do centro da tela** (a cruz `+`). Se o obj
   <img src="docs/img/interruptor_ligado.png" width="400" alt="Interruptor com a luz acesa">
 </p>
 
-### 6. Colisão: o ray-casting também é a física
+### 7. Colisão: o ray-casting também é a física
 
 Antes de mover a câmera, o programa lança uma **cortina de raios** na direção do movimento, do chão até a altura dos olhos, a cada 4 cm. Se algum raio bate em algo mais perto que o passo + 0,3 m (o "corpo"), o movimento é bloqueado. O espaçamento de 4 cm não é arbitrário: precisa ser menor que o objeto mais fino da cena (o tampo da mesa, com 5 cm), senão a câmera passaria entre dois raios. Os eixos x e z são testados separadamente, para que andar na diagonal contra uma parede faça a câmera **deslizar** ao longo dela.
 
-### 7. Da CPU para a tela
+### 8. Modo tour com curva de Bézier
+
+Pressionar `T` ativa o modo *tour*: a câmera percorre automaticamente um caminho fechado formado por 7 segmentos de **curva de Bézier cúbica** com continuidade $C^1$ (sem trancos entre segmentos), visitando os nichos e contornando a mesa. O avanço do parâmetro `u` é escalado por `1 / |B'(u)|` para manter velocidade constante, enquanto uma segunda curva sincronizada orienta o olhar da câmera.
+
+### 9. Da CPU para a tela
 
 A imagem é gerada num buffer de **320 × 240** pixels RGB (resolução baixa de propósito: cada pixel custa um raio testado contra a cena inteira, a cada quadro). Esse buffer é enviado para uma textura criada uma única vez no `init()` e atualizada a cada quadro com `glTexSubImage2D`, e depois esticado numa janela de 960 × 720 com filtro `GL_NEAREST`.
 
@@ -154,8 +167,9 @@ src/
 ├── main.cpp        # janela GLUT, câmera, laço de pixels, envio para a textura
 ├── vec3.h          # vetor 3D: soma, escala, produto escalar e vetorial, normalização
 ├── intersecao.h    # Raio, Acerto, Material e as interseções com plano, parede, caixa e esfera
-├── cena.h          # planta da sala, mesa, esfera, lâmpada, interruptor e o teste contra a cena
-└── iluminacao.h    # modelo de Phong por pixel (ambiente, difusa, especular, atenuação)
+├── cena.h          # planta da sala, mesa, esfera, lâmpada móvel, interruptor e raios de sombra
+├── iluminacao.h    # modelo de Phong por pixel (ambiente, difusa, especular, atenuação e sombras)
+└── curva.h         # curvas de Bézier cúbicas C1 para o modo tour
 ```
 
 A planta da sala é só uma lista de vértices `(x, z)` em `cena.h` — as paredes são geradas ligando cada vértice ao seguinte. Mudar o formato do cômodo é editar essa lista.
@@ -169,7 +183,7 @@ A planta da sala é só uma lista de vértices `(x, z)` em `cena.h` — as pared
 | **03** | Transformações e visibilidade | Base da câmera (mudança de sistema de coordenadas, papel do `gluLookAt`); visibilidade pelo menor `t`, equivalente ao z-buffer | ✅ |
 | **04** | Iluminação e sombreamento | Phong (ambiente + difusa + especular) calculado **por pixel**; luz pontual com atenuação `kc/kl/kq`; materiais com brilho; ligar/desligar a luz por interruptor | ✅ |
 | **05** | Texturas | A imagem gerada é enviada como textura (`glTexImage2D` / `glTexSubImage2D`) e aplicada a um quadrado em tela cheia | ✅ |
-| **06** | Curvas paramétricas | Modo *tour*: câmera percorrendo a sala por um caminho de Bézier | 🚧 planejado |
+| **06** | Curvas paramétricas | Modo *tour*: câmera percorrendo a sala por um caminho fechado de Bézier cúbica com continuidade $C^1$ | ✅ |
 
 ---
 
@@ -180,8 +194,8 @@ A planta da sala é só uma lista de vértices `(x, z)` em `cena.h` — as pared
 - [x] **Etapa 3** — Interseção com a sala, a mesa e a esfera
 - [x] **Etapa 4** — Andar pela sala (WASD + mouse) com colisão por raios
 - [x] **Etapa 5** — Iluminação de Phong por pixel + interruptor (picking por raio)
-- [ ] **Etapa 6** — Sombras com raio até a luz e luz em movimento
-- [ ] **Etapa 7** — Modo tour com curva de Bézier
+- [x] **Etapa 6** — Sombras com raio até a luz e luz em movimento
+- [x] **Etapa 7** — Modo tour com curva de Bézier
 
 ---
 
